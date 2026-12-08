@@ -1,0 +1,25 @@
+[package]
+name = "falcon-verifier"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[features]
+no-entrypoint = []
+
+[dependencies]
+solana-falcon512 = { git = "https://github.com/blueshift-gg/solana-falcon512", rev = "0ee114f669c08bbaa37a607eb596db0214bd762f" }
+solana-program = "1.18"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))', 'cfg(feature, values("custom-heap", "custom-panic"))'] }
+
+# As built for Devnet: this crate keeps checked arithmetic, dependencies stay unchecked.
+[profile.release]
+overflow-checks = true
+
+[profile.release.package."*"]
+overflow-checks = false

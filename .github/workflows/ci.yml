@@ -1,0 +1,29 @@
+name: Build and check
+
+# Build lean-svm at the pinned commit, the guard with its proofs (axiom census: only propext, Classical.choice,
+# Quot.sound) and the verifier, compile both programs to certified ELFs, and check them against expected.sha256.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install elan
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Cache lean-svm
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .lean-svm
+          key: lean-svm-${{ hashFiles('LEAN_SVM_COMMIT') }}
+      - run: scripts/setup.sh
+      - run: scripts/build.sh

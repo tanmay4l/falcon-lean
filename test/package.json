@@ -1,0 +1,16 @@
+{
+  "name": "falcon-lean-devnet-tests",
+  "private": true,
+  "type": "module",
+  "description": "Devnet comparisons of the Lean Falcon-512 verifier with the Rust one",
+  "scripts": {
+    "verify": "node verify-diff.mjs",
+    "stage": "node stage-diff.mjs",
+    "deployed": "node ../scripts/check-deployed.mjs"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.4.0",
+    "@noble/post-quantum": "0.7.1",
+    "@solana/kit": "8.6.0"
+  }
+}

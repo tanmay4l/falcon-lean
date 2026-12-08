@@ -1,0 +1,16 @@
+name = "falcon-guard-lean"
+version = "0.1.0"
+defaultTargets = ["FalconGuardLean", "FalconGuardProofs"]
+
+# lean-svm at the commit in ../LEAN_SVM_COMMIT, fetched by ../scripts/setup.sh.
+[[require]]
+name = "lean-svm"
+path = "../.lean-svm"
+
+[[lean_lib]]
+name = "FalconGuardLean"
+
+# Proofs about the guard's handlers. A separate library, so the program lean-svm compiles is unchanged.
+[[lean_lib]]
+name = "FalconGuardProofs"
+roots = ["FalconGuardLean.Proofs"]

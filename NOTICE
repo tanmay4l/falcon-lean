@@ -1,0 +1,30 @@
+falcon-lean
+Copyright 2026 tanmay4l
+
+This product builds on:
+
+- lean-svm (https://github.com/aeyakovenko/lean-svm), Apache License 2.0. The programs are written against its SolanaM
+  library and compiled with its compiler; the proofs use its runtime model and verification library.
+
+- solana-falcon512 (https://github.com/blueshift-gg/solana-falcon512), Copyright the solana-falcon512 authors (Blueshift), MIT License. The verifier
+  follows its Falcon-512 verification steps, its NTT twiddle definitions and its prepared public-key format, and the
+  reference verifier in reference/falcon-verifier depends on it.
+
+- solana-shake 0.1.1 (https://github.com/blueshift-gg/solana-shake), Copyright the solana-shake authors (Blueshift), MIT License. The SHAKE256 in
+  verifier/FalconVerifierLean/Shake.lean is ported from it (without its lane-complementing), with the Keccak round
+  generated from the FIPS 202 tables by verifier/gen/keccak_round.py.
+
+The MIT License, as it applies to solana-falcon512 and solana-shake:
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+  documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+  rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to
+  permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+  Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+  WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+  COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+  OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
