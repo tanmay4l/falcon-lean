@@ -1,8 +1,8 @@
 /-
   Falcon-512 verification for lean-svm, against a prepared public key (the NTT of h times N⁻¹ mod q, 512 little-endian
   u16, the format `solana-falcon512` writes and the guard's accounts hold). The same steps as `solana-falcon512` 0.1
-  (`verify_with_prepared`), without its lazy reductions: decompress s2, hash nonce‖message to c with SHAKE256, compute
-  s2·h by NTT, and accept iff ‖c − s2·h‖² + ‖s2‖² ≤ 34,034,726. Working arrays live in the program heap.
+  (`verify_with_prepared`), with lazily reduced NTTs as it has: decompress s2, hash nonce‖message to c with SHAKE256,
+  compute s2·h by NTT, and accept iff ‖c − s2·h‖² + ‖s2‖² ≤ 34,034,726. Working arrays live in the program heap.
 -/
 import FalconVerifierLean.Shake
 
@@ -278,31 +278,73 @@ def writeInvZetas (p : Ptr) : SolanaM Unit := do
   storeU64 p 1008 0x09c405d1062f1736
   storeU64 p 1016 0x2fd02b1218e62a36
 
-/-! ### NTT mod 12289 (negacyclic, twiddles ψ^bitrev(k)) -/
+/-! ### NTT mod 12289 (negacyclic, twiddles ψ^bitrev(k))
 
-/-- Cooley-Tukey butterflies on the pairs (p, p + d) for steps i in [i, n), p advancing 2 bytes a step, twiddle `z`. -/
-def ctLoop (p d z i n : UInt64) : SolanaM Unit := do
-  if h : i < n then
-    let a := (← loadU16 p 0).toUInt64
-    let t := z * (← loadU16 p d).toUInt64 % Q
-    storeU16 p 0 ((a + t) % Q).toUInt16
-    storeU16 p d ((a + Q - t) % Q).toUInt16
-    ctLoop (p + 2) d z (i + 1) n
-  else
+The working polynomial holds 64-bit coefficients, kept lazily unreduced: every value equals the exact one mod q, and
+only products are reduced. Forward (Cooley-Tukey): t = z·b mod q, then a + t and a + q − t; inputs are below q, so after
+the 9 levels every value is below 10q. Inverse (Gentleman-Sande): u + v, and (u + 256q − v)·z mod q; inputs below q,
+level k's values are below 2^k·q, so v ≤ 256q and the outputs stay below 512q. -/
+
+/-- A multiple of q above every inverse-NTT subtrahend. -/
+def GS_OFF : UInt64 := 256 * 12289
+/-- A multiple of q above every inverse-NTT output. -/
+def NORM_OFF : UInt64 := 512 * 12289
+
+/-- Cooley-Tukey butterflies on the pairs (p, q), two per step for `k` steps, both advancing 16 bytes a step, twiddle
+    `z`. -/
+def ctLoop (p q z k : UInt64) : SolanaM Unit := do
+  if h : k = 0 then
     return ()
-termination_by (n.toNat - i.toNat)
+  else
+    let a := (← loadU64 p 0)
+    let t := z * (← loadU64 q 0) % Q
+    storeU64 p 0 (a + t)
+    storeU64 q 0 (a + Q - t)
+    let a2 := (← loadU64 p 8)
+    let t2 := z * (← loadU64 q 8) % Q
+    storeU64 p 8 (a2 + t2)
+    storeU64 q 8 (a2 + Q - t2)
+    ctLoop (p + 16) (q + 16) z (k - 1)
+termination_by k.toNat
 decreasing_by
-  have hlt : i.toNat < n.toNat := UInt64.lt_iff_toNat_lt.mp h
-  have h1 : (1 : UInt64).toNat = 1 := rfl
-  have hadd : (i + 1).toNat = i.toNat + 1 := by
-    rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by have := n.toNat_lt; omega)]
-  omega
+  have hk : k.toNat ≠ 0 := fun h0 => h (UInt64.toNat_inj.mp (by simpa using h0))
+  have hle : (1 : UInt64) ≤ k := by rw [UInt64.le_iff_toNat_le]; simp; omega
+  rw [UInt64.toNat_sub_of_le _ _ hle]; simp; omega
+
+/-- As `ctLoop`, four butterflies per step, both pointers advancing 32 bytes a step. -/
+def ctLoop4 (p q z k : UInt64) : SolanaM Unit := do
+  if h : k = 0 then
+    return ()
+  else
+    let a_0 := (← loadU64 p 0)
+    let t_0 := z * (← loadU64 q 0) % Q
+    storeU64 p 0 (a_0 + t_0)
+    storeU64 q 0 (a_0 + Q - t_0)
+    let a_1 := (← loadU64 p 8)
+    let t_1 := z * (← loadU64 q 8) % Q
+    storeU64 p 8 (a_1 + t_1)
+    storeU64 q 8 (a_1 + Q - t_1)
+    let a_2 := (← loadU64 p 16)
+    let t_2 := z * (← loadU64 q 16) % Q
+    storeU64 p 16 (a_2 + t_2)
+    storeU64 q 16 (a_2 + Q - t_2)
+    let a_3 := (← loadU64 p 24)
+    let t_3 := z * (← loadU64 q 24) % Q
+    storeU64 p 24 (a_3 + t_3)
+    storeU64 q 24 (a_3 + Q - t_3)
+    ctLoop4 (p + 32) (q + 32) z (k - 1)
+termination_by k.toNat
+decreasing_by
+  have hk : k.toNat ≠ 0 := fun h0 => h (UInt64.toNat_inj.mp (by simpa using h0))
+  have hle : (1 : UInt64) ≤ k := by rw [UInt64.le_iff_toNat_le]; simp; omega
+  rw [UInt64.toNat_sub_of_le _ _ hle]; simp; omega
 
 /-- Blocks i in [i, n) of a forward level with half-length `len`: block i starts at 2·len·i, twiddle zetas[n + i]. -/
 def ctBlocks (r zt len i n : UInt64) : SolanaM Unit := do
   if h : i < n then
     let z := (← loadU16 zt (2 * (n + i))).toUInt64
-    ctLoop (r + 4 * len * i) (2 * len) z 0 len
+    if len == 2 then ctLoop (r + 16 * len * i) (r + 16 * len * i + 8 * len) z 1
+    else ctLoop4 (r + 16 * len * i) (r + 16 * len * i + 8 * len) z (len >>> 2)
     ctBlocks r zt len (i + 1) n
   else
     return ()
@@ -314,15 +356,15 @@ decreasing_by
     rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by have := n.toNat_lt; omega)]
   omega
 
-/-- The last forward level (half-length 1): pairs (p, p + 2) for blocks i in [i, n), twiddle zetas[n + i] read at `zp`. -/
+/-- The last forward level (half-length 1): pairs (p, p + 8) for blocks i in [i, n), twiddle zetas[n + i] read at `zp`. -/
 def ctPairs (p zp i n : UInt64) : SolanaM Unit := do
   if h : i < n then
     let z := (← loadU16 zp 0).toUInt64
-    let a := (← loadU16 p 0).toUInt64
-    let t := z * (← loadU16 p 2).toUInt64 % Q
-    storeU16 p 0 ((a + t) % Q).toUInt16
-    storeU16 p 2 ((a + Q - t) % Q).toUInt16
-    ctPairs (p + 4) (zp + 2) (i + 1) n
+    let a := (← loadU64 p 0)
+    let t := z * (← loadU64 p 8) % Q
+    storeU64 p 0 (a + t)
+    storeU64 p 8 (a + Q - t)
+    ctPairs (p + 16) (zp + 2) (i + 1) n
   else
     return ()
 termination_by (n.toNat - i.toNat)
@@ -348,29 +390,61 @@ decreasing_by
     rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by have := n.toNat_lt; omega)]
   omega
 
-/-- Gentleman-Sande butterflies on the pairs (p, p + d) for steps i in [i, n), p advancing 2 bytes a step, twiddle `z`. -/
-def gsLoop (p d z i n : UInt64) : SolanaM Unit := do
-  if h : i < n then
-    let u := (← loadU16 p 0).toUInt64
-    let v := (← loadU16 p d).toUInt64
-    storeU16 p 0 ((u + v) % Q).toUInt16
-    storeU16 p d ((u + Q - v) * z % Q).toUInt16
-    gsLoop (p + 2) d z (i + 1) n
-  else
+/-- Gentleman-Sande butterflies on the pairs (p, q), two per step for `k` steps, both advancing 16 bytes a step, twiddle
+    `z`. -/
+def gsLoop (p q z k : UInt64) : SolanaM Unit := do
+  if h : k = 0 then
     return ()
-termination_by (n.toNat - i.toNat)
+  else
+    let u := (← loadU64 p 0)
+    let v := (← loadU64 q 0)
+    storeU64 p 0 (u + v)
+    storeU64 q 0 ((u + GS_OFF - v) * z % Q)
+    let u2 := (← loadU64 p 8)
+    let v2 := (← loadU64 q 8)
+    storeU64 p 8 (u2 + v2)
+    storeU64 q 8 ((u2 + GS_OFF - v2) * z % Q)
+    gsLoop (p + 16) (q + 16) z (k - 1)
+termination_by k.toNat
 decreasing_by
-  have hlt : i.toNat < n.toNat := UInt64.lt_iff_toNat_lt.mp h
-  have h1 : (1 : UInt64).toNat = 1 := rfl
-  have hadd : (i + 1).toNat = i.toNat + 1 := by
-    rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by have := n.toNat_lt; omega)]
-  omega
+  have hk : k.toNat ≠ 0 := fun h0 => h (UInt64.toNat_inj.mp (by simpa using h0))
+  have hle : (1 : UInt64) ≤ k := by rw [UInt64.le_iff_toNat_le]; simp; omega
+  rw [UInt64.toNat_sub_of_le _ _ hle]; simp; omega
+
+/-- As `gsLoop`, four butterflies per step, both pointers advancing 32 bytes a step. -/
+def gsLoop4 (p q z k : UInt64) : SolanaM Unit := do
+  if h : k = 0 then
+    return ()
+  else
+    let u_0 := (← loadU64 p 0)
+    let v_0 := (← loadU64 q 0)
+    storeU64 p 0 (u_0 + v_0)
+    storeU64 q 0 ((u_0 + GS_OFF - v_0) * z % Q)
+    let u_1 := (← loadU64 p 8)
+    let v_1 := (← loadU64 q 8)
+    storeU64 p 8 (u_1 + v_1)
+    storeU64 q 8 ((u_1 + GS_OFF - v_1) * z % Q)
+    let u_2 := (← loadU64 p 16)
+    let v_2 := (← loadU64 q 16)
+    storeU64 p 16 (u_2 + v_2)
+    storeU64 q 16 ((u_2 + GS_OFF - v_2) * z % Q)
+    let u_3 := (← loadU64 p 24)
+    let v_3 := (← loadU64 q 24)
+    storeU64 p 24 (u_3 + v_3)
+    storeU64 q 24 ((u_3 + GS_OFF - v_3) * z % Q)
+    gsLoop4 (p + 32) (q + 32) z (k - 1)
+termination_by k.toNat
+decreasing_by
+  have hk : k.toNat ≠ 0 := fun h0 => h (UInt64.toNat_inj.mp (by simpa using h0))
+  have hle : (1 : UInt64) ≤ k := by rw [UInt64.le_iff_toNat_le]; simp; omega
+  rw [UInt64.toNat_sub_of_le _ _ hle]; simp; omega
 
 /-- Blocks i in [i, n) of an inverse level with half-length `len`, twiddle invZetas[n + i]. -/
 def gsBlocks (r zi len i n : UInt64) : SolanaM Unit := do
   if h : i < n then
     let z := (← loadU16 zi (2 * (n + i))).toUInt64
-    gsLoop (r + 4 * len * i) (2 * len) z 0 len
+    if len == 2 then gsLoop (r + 16 * len * i) (r + 16 * len * i + 8 * len) z 1
+    else gsLoop4 (r + 16 * len * i) (r + 16 * len * i + 8 * len) z (len >>> 2)
     gsBlocks r zi len (i + 1) n
   else
     return ()
@@ -382,29 +456,12 @@ decreasing_by
     rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by have := n.toNat_lt; omega)]
   omega
 
-/-- The first inverse level (half-length 1): pairs (p, p + 2) for blocks i in [i, n), twiddle invZetas[n + i] at `zp`. -/
-def gsPairs (p zp i n : UInt64) : SolanaM Unit := do
-  if h : i < n then
-    let z := (← loadU16 zp 0).toUInt64
-    let u := (← loadU16 p 0).toUInt64
-    let v := (← loadU16 p 2).toUInt64
-    storeU16 p 0 ((u + v) % Q).toUInt16
-    storeU16 p 2 ((u + Q - v) * z % Q).toUInt16
-    gsPairs (p + 4) (zp + 2) (i + 1) n
-  else
-    return ()
-termination_by (n.toNat - i.toNat)
-decreasing_by
-  have hlt : i.toNat < n.toNat := UInt64.lt_iff_toNat_lt.mp h
-  have h1 : (1 : UInt64).toNat = 1 := rfl
-  have hadd : (i + 1).toNat = i.toNat + 1 := by
-    rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by have := n.toNat_lt; omega)]
-  omega
 
-/-- Inverse levels i in [i, n): level i has half-length 1 << i and 256 >> i blocks; no final N⁻¹ (it is in the key). -/
+/-- Inverse levels i in [i, n) from 1: level i has half-length 1 << i and 256 >> i blocks (level 0 is in `pairMulLoop`,
+    level 8 in `lastNormLoop`); no final N⁻¹ (it is in the key). -/
 def inttLevels (r zi i n : UInt64) : SolanaM Unit := do
   if h : i < n then
-    if i == 0 then gsPairs r (zi + 512) 0 256 else gsBlocks r zi (1 <<< i) 0 (256 >>> i)
+    gsBlocks r zi (1 <<< i) 0 (256 >>> i)
     inttLevels r zi (i + 1) n
   else
     return ()
@@ -431,52 +488,89 @@ decreasing_by
     rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by have := n.toNat_lt; omega)]
   omega
 
-/-- Pointwise product r · key mod q: steps i in [i, n), both advancing 2 bytes a step. -/
-def mulLoop (r key i n : UInt64) : SolanaM Unit := do
-  if h : i < n then
-    storeU16 r 0 ((← loadU16 r 0).toUInt64 * (← loadU16 key 0).toUInt64 % Q).toUInt16
-    mulLoop (r + 2) (key + 2) (i + 1) n
-  else
+
+/-- The last forward level, the product with the prepared key and the first inverse level, in one pass over the `k`
+    pairs (p, p + 8): forward twiddle at `zp`, inverse twiddle at zp + 1024 (both tables advancing 2 bytes a pair),
+    key coefficients at `kp` (4 bytes a pair). Inputs are below 9q, so the products fit; outputs are below 2q and q,
+    as the separate passes gave. -/
+def pairMulLoop (p kp zp k : UInt64) : SolanaM Unit := do
+  if h : k = 0 then
     return ()
-termination_by (n.toNat - i.toNat)
+  else
+    let a ← loadU64 p 0
+    let t := (← loadU16 zp 0).toUInt64 * (← loadU64 p 8) % Q
+    let y0 := (a + t) * (← loadU16 kp 0).toUInt64 % Q
+    let y1 := (a + Q - t) * (← loadU16 kp 2).toUInt64 % Q
+    storeU64 p 0 (y0 + y1)
+    storeU64 p 8 ((y0 + Q - y1) * (← loadU16 zp 1024).toUInt64 % Q)
+    pairMulLoop (p + 16) (kp + 4) (zp + 2) (k - 1)
+termination_by k.toNat
 decreasing_by
-  have hlt : i.toNat < n.toNat := UInt64.lt_iff_toNat_lt.mp h
-  have h1 : (1 : UInt64).toNat = 1 := rfl
-  have hadd : (i + 1).toNat = i.toNat + 1 := by
-    rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by have := n.toNat_lt; omega)]
-  omega
+  have hk : k.toNat ≠ 0 := fun h0 => h (UInt64.toNat_inj.mp (by simpa using h0))
+  have hle : (1 : UInt64) ≤ k := by rw [UInt64.le_iff_toNat_le]; simp; omega
+  rw [UInt64.toNat_sub_of_le _ _ hle]; simp; omega
+
+/-- The last inverse level (one block of half-length 256, twiddle `z`) and the norm of s1 = c − (that output) mod q,
+    in one pass over j in the `k` steps left: r[j] at `p`, r[j + 256] at p + 2048, c[j] at `cp`, c[j + 256] at
+    cp + 512. Returns `acc` plus the sum of the centered squares. -/
+def lastNormLoop (p cp z k acc : UInt64) : SolanaM UInt64 := do
+  if h : k = 0 then
+    return acc
+  else
+    let u ← loadU64 p 0
+    let v ← loadU64 p 2048
+    let s0 := ((← loadU16 cp 0).toUInt64 + NORM_OFF - (u + v)) % Q
+    let s1 := ((← loadU16 cp 512).toUInt64 + Q - (u + GS_OFF - v) * z % Q) % Q
+    let c0 := if s0 > 6144 then Q - s0 else s0
+    let c1 := if s1 > 6144 then Q - s1 else s1
+    lastNormLoop (p + 8) (cp + 2) z (k - 1) (acc + c0 * c0 + c1 * c1)
+termination_by k.toNat
+decreasing_by
+  have hk : k.toNat ≠ 0 := fun h0 => h (UInt64.toNat_inj.mp (by simpa using h0))
+  have hle : (1 : UInt64) ≤ k := by rw [UInt64.le_iff_toNat_le]; simp; omega
+  rw [UInt64.toNat_sub_of_le _ _ hle]; simp; omega
 
 /-! ### Hash to point -/
 
-/-- Read rate bytes 2i, 2i+1 (big-endian) for i in [i, n) as candidates; keep those below 5q, mod q, into `c` until 512. -/
-def sampleLoop (st c i n cnt : UInt64) : SolanaM UInt64 := do
-  if h : i < n then
-    let w := (← loadU8 st (2 * i)).toUInt64 * 256 + (← loadU8 st (2 * i + 1)).toUInt64
-    let take := w < 61445 && cnt < 512
-    if take then
-      storeU16 c (2 * cnt) (w % Q).toUInt16
-    sampleLoop st c (i + 1) n (if take then cnt + 1 else cnt)
-  else
-    return cnt
-termination_by (n.toNat - i.toNat)
-decreasing_by
-  have hlt : i.toNat < n.toNat := UInt64.lt_iff_toNat_lt.mp h
-  have h1 : (1 : UInt64).toNat = 1 := rfl
-  have hadd : (i + 1).toNat = i.toNat + 1 := by
-    rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by have := n.toNat_lt; omega)]
-  omega
+/-- Where c is: its 512 coefficients, kept below 5q but not reduced (the norm reduces them). -/
+def CEND : UInt64 := 0x300000000 + 1024
 
-/-- Squeeze blocks i in [i, n) while fewer than 512 coefficients are in. -/
-def squeezeSample (st t c i n cnt : UInt64) : SolanaM UInt64 := do
-  if h : i < n then
-    if cnt < 512 then
-      permute st t
-      let more ← sampleLoop st c 0 68 cnt
-      squeezeSample st t c (i + 1) n more
-    else
-      return cnt
+/-- One candidate: keep the big-endian pair `w` if it is below 5q and c is not full; returns the next write position. -/
+@[inline] def keep (cp w : UInt64) : SolanaM UInt64 := do
+  if w < 61445 && cp < CEND then
+    storeU16 cp 0 w.toUInt16
+    return cp + 2
   else
-    return cnt
+    return cp
+
+/-- `k` rate lanes from `lp`, four big-endian 16-bit candidates per lane; returns the write position. -/
+def sampleLanes (lp cp k : UInt64) : SolanaM UInt64 := do
+  if h : k = 0 then
+    return cp
+  else
+    let lane ← loadU64 lp 0
+    let cp ← keep cp (((lane &&& (0xFF : UInt64)) <<< (8 : UInt64)) ||| ((lane >>> (8 : UInt64)) &&& (0xFF : UInt64)))
+    let cp ← keep cp (((lane >>> (8 : UInt64)) &&& (0xFF00 : UInt64)) ||| ((lane >>> (24 : UInt64)) &&& (0xFF : UInt64)))
+    let cp ← keep cp (((lane >>> (24 : UInt64)) &&& (0xFF00 : UInt64)) ||| ((lane >>> (40 : UInt64)) &&& (0xFF : UInt64)))
+    let cp ← keep cp (((lane >>> (40 : UInt64)) &&& (0xFF00 : UInt64)) ||| (lane >>> (56 : UInt64)))
+    sampleLanes (lp + 8) cp (k - 1)
+termination_by k.toNat
+decreasing_by
+  have hk : k.toNat ≠ 0 := fun h0 => h (UInt64.toNat_inj.mp (by simpa using h0))
+  have hle : (1 : UInt64) ≤ k := by rw [UInt64.le_iff_toNat_le]; simp; omega
+  rw [UInt64.toNat_sub_of_le _ _ hle]; simp; omega
+
+/-- Squeeze blocks i in [i, n) while c is not full; returns the write position. -/
+def squeezeSample (st t cp i n : UInt64) : SolanaM UInt64 := do
+  if h : i < n then
+    if cp < CEND then
+      permute st t
+      let more ← sampleLanes st cp 17
+      squeezeSample st t more (i + 1) n
+    else
+      return cp
+  else
+    return cp
 termination_by (n.toNat - i.toNat)
 decreasing_by
   have hlt : i.toNat < n.toNat := UInt64.lt_iff_toNat_lt.mp h
@@ -492,61 +586,8 @@ def hashToPoint (st t c nonce msg : UInt64) : SolanaM Unit := do
   absorbLoop (st + 40) msg 0 32
   storeU8 st 72 ((← loadU8 st 72) ^^^ 0x1F)
   storeU8 st 135 ((← loadU8 st 135) ^^^ 0x80)
-  let cnt ← squeezeSample st t c 0 32 0
-  SolanaM.require (cnt == 512) ERR_SIG
-
-/-! ### Signature decompression (state at `v`: accumulator, bits left, next byte, sum of s2²) -/
-
-/-- Shift the next signature byte into the accumulator. -/
-def pullByte (sig sigLen v : UInt64) : SolanaM Unit := do
-  let idx ← loadU64 v 16
-  SolanaM.require (idx < sigLen) ERR_SIG
-  storeU64 v 0 (((← loadU64 v 0) <<< 8) ||| (← loadU8 sig idx).toUInt64)
-  storeU64 v 16 (idx + 1)
-
-/-- The unary high part: one bit per round until a 1, adding 128 per 0; m reaching 2048 fails. -/
-def unaryLoop (sig sigLen v m i n : UInt64) : SolanaM UInt64 := do
-  if h : i < n then
-    if (← loadU64 v 8) == 0 then
-      pullByte sig sigLen v
-      storeU64 v 8 8
-    let left := (← loadU64 v 8) - 1
-    storeU64 v 8 left
-    if ((← loadU64 v 0) >>> left) &&& 1 != 0 then
-      return m
-    else
-      SolanaM.require (m + 128 < 2048) ERR_SIG
-      unaryLoop sig sigLen v (m + 128) (i + 1) n
-  else
-    SolanaM.fail ERR_SIG
-termination_by (n.toNat - i.toNat)
-decreasing_by
-  have hlt : i.toNat < n.toNat := UInt64.lt_iff_toNat_lt.mp h
-  have h1 : (1 : UInt64).toNat = 1 := rfl
-  have hadd : (i + 1).toNat = i.toNat + 1 := by
-    rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by have := n.toNat_lt; omega)]
-  omega
-
-/-- Coefficients i in [i, n) of s2, into `r` mod q, their squares added at v + 24. -/
-def decompressLoop (sig sigLen v r i n : UInt64) : SolanaM Unit := do
-  if h : i < n then
-    pullByte sig sigLen v
-    let b := (← loadU64 v 0) >>> (← loadU64 v 8)
-    let s := b &&& 128
-    let m ← unaryLoop sig sigLen v (b &&& 127) 0 17
-    SolanaM.require (!(s != 0 && m == 0)) ERR_SIG
-    storeU16 r (2 * i) (if s != 0 then Q - m else m).toUInt16
-    storeU64 v 24 ((← loadU64 v 24) + m * m)
-    decompressLoop sig sigLen v r (i + 1) n
-  else
-    return ()
-termination_by (n.toNat - i.toNat)
-decreasing_by
-  have hlt : i.toNat < n.toNat := UInt64.lt_iff_toNat_lt.mp h
-  have h1 : (1 : UInt64).toNat = 1 := rfl
-  have hadd : (i + 1).toNat = i.toNat + 1 := by
-    rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by have := n.toNat_lt; omega)]
-  omega
+  let cp ← squeezeSample st t c 0 32
+  SolanaM.require (cp == CEND) ERR_SIG
 
 /-- Bytes i in [i, n) of the signature are zero padding. -/
 def zeroLoop (sig i n : UInt64) : SolanaM Unit := do
@@ -563,54 +604,154 @@ decreasing_by
     rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by have := n.toNat_lt; omega)]
   omega
 
-/-- Σ of the centered (c − r mod q)² over steps i in [i, n), both advancing 2 bytes a step, added to `acc`. -/
-def normLoop (r c i n acc : UInt64) : SolanaM UInt64 := do
-  if _h : i < n then
-    let s1 := ((← loadU16 c 0).toUInt64 + Q - (← loadU16 r 0).toUInt64) % Q
-    let s1c := if s1 > 6144 then Q - s1 else s1
-    normLoop (r + 2) (c + 2) (i + 1) n (acc + s1c * s1c)
+/-! ### Signature decompression
+
+The compressed s2 is first copied to `SIGBUF`, followed by 8 zero bytes. A read past its end gets zeros, so the unary
+part never ends and m reaches 2048: any decoding that reads past the end fails, without a bounds check per read. Each coefficient is a sign bit, 7 low bits and
+a unary high part (zeros, then a one). The bit reader keeps `left` (0..7) unread bits in the low end of `acc`; the
+unary part is resolved with `MSB`, the highest set bit of each byte, instead of a loop per bit. -/
+
+def SIGBUF : UInt64 := 0x300000000 + 8448
+def SIGEND : UInt64 := 0x300000000 + 8448 + 625
+def MSB : UInt64 := 0x300000000 + 8192
+def RBUF : UInt64 := 0x300000000 + 1024
+def VSTATE : UInt64 := 0x300000000 + 8160
+
+/-- Highest set bit of each byte 1..255 (entry 0 unused), at `t`. -/
+def writeMsbTable (t : Ptr) : SolanaM Unit := do
+  storeU64 t 0 0x0202020201010000
+  storeU64 t 8 0x0303030303030303
+  storeU64 t 16 0x0404040404040404
+  storeU64 t 24 0x0404040404040404
+  storeU64 t 32 0x0505050505050505
+  storeU64 t 40 0x0505050505050505
+  storeU64 t 48 0x0505050505050505
+  storeU64 t 56 0x0505050505050505
+  storeU64 t 64 0x0606060606060606
+  storeU64 t 72 0x0606060606060606
+  storeU64 t 80 0x0606060606060606
+  storeU64 t 88 0x0606060606060606
+  storeU64 t 96 0x0606060606060606
+  storeU64 t 104 0x0606060606060606
+  storeU64 t 112 0x0606060606060606
+  storeU64 t 120 0x0606060606060606
+  storeU64 t 128 0x0707070707070707
+  storeU64 t 136 0x0707070707070707
+  storeU64 t 144 0x0707070707070707
+  storeU64 t 152 0x0707070707070707
+  storeU64 t 160 0x0707070707070707
+  storeU64 t 168 0x0707070707070707
+  storeU64 t 176 0x0707070707070707
+  storeU64 t 184 0x0707070707070707
+  storeU64 t 192 0x0707070707070707
+  storeU64 t 200 0x0707070707070707
+  storeU64 t 208 0x0707070707070707
+  storeU64 t 216 0x0707070707070707
+  storeU64 t 224 0x0707070707070707
+  storeU64 t 232 0x0707070707070707
+  storeU64 t 240 0x0707070707070707
+  storeU64 t 248 0x0707070707070707
+
+/-- The unary part once the unread bits of the current byte are all zero: whole bytes from `p` (`k` read so far), `m`
+    the value so far. Fails if m would reach 2048. Returns m ||| hb <<< 16 ||| bytes read <<< 24, hb being the
+    position of the terminating 1 in the last byte read, that is the bits it leaves unread. -/
+def unaryBytes (p m k : UInt64) : SolanaM UInt64 := do
+  if h : k < 3 then
+    let byte := (← loadU8 p 0).toUInt64
+    if byte == 0 then
+      SolanaM.require (m + 1024 < 2048) ERR_SIG
+      unaryBytes (p + 1) (m + 1024) (k + 1)
+    else
+      let hb := (← loadU8 MSB byte).toUInt64
+      let m2 := m + 128 * (7 - hb)
+      SolanaM.require (m2 < 2048) ERR_SIG
+      return m2 ||| (hb <<< 16) ||| ((k + 1) <<< 24)
   else
-    return acc
-termination_by (n.toNat - i.toNat)
+    SolanaM.fail ERR_SIG
+termination_by (3 - k.toNat)
 decreasing_by
-  have hlt : i.toNat < n.toNat := UInt64.lt_iff_toNat_lt.mp ‹i < n›
+  have hlt : k.toNat < 3 := UInt64.lt_iff_toNat_lt.mp h
   have h1 : (1 : UInt64).toNat = 1 := rfl
-  have hadd : (i + 1).toNat = i.toNat + 1 := by
-    rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by have := n.toNat_lt; omega)]
+  have hadd : (k + 1).toNat = k.toNat + 1 := by
+    rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by omega)]
   omega
+
+def REND : UInt64 := 0x300000000 + 5120
+
+/-- Coefficients of s2 from `rp` to `REND` (8 bytes each, mod q); the reader is at `p` with `left` bits in `acc`, and
+    `sum` is the sum of the squares so far. A coefficient is m, or q - m when its sign bit is set; a negative zero
+    fails. At the end the unread bits and the rest of the buffer must be zero, and the sum is stored
+    at VSTATE + 24. -/
+def decodeLoop (p acc left rp sum : UInt64) : SolanaM Unit := do
+  if h : rp < REND then
+    let a := (acc <<< 8) ||| (← loadU8 p 0).toUInt64
+    let b := a >>> left
+    let window := a &&& ((1 <<< left) - 1)
+    if window != 0 then
+      let hb := (← loadU8 MSB window).toUInt64
+      let m := (b &&& 127) + ((left - 1 - hb) <<< (7 : UInt64))
+      if b &&& 128 != 0 then
+        SolanaM.require (m != 0) ERR_SIG
+        storeU64 rp 0 (Q - m)
+      else
+        storeU64 rp 0 m
+      decodeLoop (p + 1) a hb (rp + 8) (sum + m * m)
+    else
+      let r ← unaryBytes (p + 1) ((b &&& 127) + (left <<< (7 : UInt64))) 0
+      let m := r &&& 0xFFFF
+      let k := r >>> 24
+      if b &&& 128 != 0 then
+        SolanaM.require (m != 0) ERR_SIG
+        storeU64 rp 0 (Q - m)
+      else
+        storeU64 rp 0 m
+      decodeLoop (p + 1 + k) (← loadU8 p k).toUInt64 ((r >>> 16) &&& 0xFF) (rp + 8) (sum + m * m)
+  else
+    SolanaM.require (p <= SIGEND && (acc &&& ((1 <<< left) - 1)) == 0) ERR_SIG
+    zeroLoop SIGBUF (p - SIGBUF) 625
+    storeU64 VSTATE 24 sum
+termination_by (REND.toNat - rp.toNat)
+decreasing_by
+  all_goals
+    have hlt : rp.toNat < REND.toNat := UInt64.lt_iff_toNat_lt.mp h
+    have hR : REND.toNat = 12884907008 := by decide
+    have h8 : (8 : UInt64).toNat = 8 := rfl
+    have hadd : (rp + 8).toNat = rp.toNat + 8 := by
+      rw [UInt64.toNat_add, h8, Nat.mod_eq_of_lt (by omega)]
+    omega
+
 
 /-! ### Verify -/
 
-/-- The heap: c, r (s2 → NTT → product → inverse), the two twiddle tables, the SHAKE state and round constants, and
-    the decompression state. -/
+/-- The heap, from 0x300000000: c (+0, 512 × u16, from SHAKE), r (+1024, 512 × u64: s2 → NTT → product → inverse),
+    the twiddle tables (+5120 forward, +6144 inverse), the Keccak state (+7168), its round constants (+7368) and work
+    buffer (+7880, 280 bytes), the decoder state (VSTATE, +8160), its bit table (MSB, +8192), the copied signature
+    (SIGBUF, +8448, 625 bytes and 8 zero bytes), and the stage instruction's prepared key (PREP_OUT, +9216). -/
 def HEAP : UInt64 := 0x300000000
 
 /-- Verify the 666-byte signature `sig` (header 0x39, 40-byte nonce, compressed s2) on the 32-byte `msg` against the
     prepared key at `key`; fails with ERR_SIG if it does not verify. -/
 def verify (key sig msg : UInt64) : SolanaM Unit := do
   let c := HEAP
-  let r := HEAP + 1024
-  let zt := HEAP + 2048
-  let zi := HEAP + 3072
-  let st := HEAP + 4096
-  let t := HEAP + 4296
-  let v := HEAP + 4488
+  let r := RBUF
+  let zt := HEAP + 5120
+  let zi := HEAP + 6144
+  let st := HEAP + 7168
+  let t := HEAP + 7368
+  let v := VSTATE
   SolanaM.require ((← loadU8 sig 0) == 0x39) ERR_SIG
-  storeU64 v 0 0
-  storeU64 v 8 0
-  storeU64 v 16 0
-  storeU64 v 24 0
-  decompressLoop (sig + 41) 625 v r 0 512
-  SolanaM.require (((← loadU64 v 0) &&& ((1 <<< (← loadU64 v 8)) - 1)) == 0) ERR_SIG
-  zeroLoop (sig + 41) (← loadU64 v 16) 625
+  memcpy SIGBUF (sig + 41) 625
+  storeU64 SIGEND 0 0
+  writeMsbTable MSB
+  decodeLoop SIGBUF 0 0 RBUF 0
   writeRoundConstants t
   hashToPoint st t c (sig + 1) msg
   writeZetas zt
   writeInvZetas zi
-  nttLevels r zt 0 9
-  mulLoop r key 0 512
-  inttLevels r zi 0 9
-  let norm ← normLoop r c 0 512 0
+  nttLevels r zt 0 8
+  pairMulLoop r key (zt + 512) 256
+  inttLevels r zi 1 8
+  let norm ← lastNormLoop r c (← loadU16 zi 2).toUInt64 256 0
   SolanaM.require (norm + (← loadU64 v 24) <= L2_BOUND) ERR_SIG
 
 /-! ### Preparing a public key -/
@@ -626,7 +767,7 @@ def decodeKeyLoop (kb r i n : UInt64) : SolanaM Unit := do
     let w := (((← loadU8 kb pos).toUInt64 <<< 16) ||| ((← loadU8 kb (pos + 1)).toUInt64 <<< 8)
       ||| (← loadU8 kb (pos + 2)).toUInt64) >>> (10 - bit % 8) &&& 0x3FFF
     SolanaM.require (w < Q) Err.invalidInstructionData
-    storeU16 r (2 * i) w.toUInt16
+    storeU64 r (8 * i) w
     decodeKeyLoop kb r (i + 1) n
   else
     return ()
@@ -641,7 +782,7 @@ decreasing_by
 /-- out[i] = r[i] · N⁻¹ mod q for i in [i, n). -/
 def scaleLoop (r out i n : UInt64) : SolanaM Unit := do
   if h : i < n then
-    storeU16 out (2 * i) ((← loadU16 r (2 * i)).toUInt64 * N_INV % Q).toUInt16
+    storeU16 out (2 * i) ((← loadU64 r (8 * i)) * N_INV % Q).toUInt16
     scaleLoop r out (i + 1) n
   else
     return ()
@@ -653,10 +794,13 @@ decreasing_by
     rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by have := n.toNat_lt; omega)]
   omega
 
+/-- Where the stage instruction has the prepared key written: after everything verify uses. -/
+def PREP_OUT : UInt64 := 0x300000000 + 9216
+
 /-- Prepare the 897-byte wire key at `wire` (header 0x09) into the 1,024 bytes at `out`: NTT(h) · N⁻¹ mod q. -/
 def prepareKey (wire out : UInt64) : SolanaM Unit := do
   let r := HEAP + 1024
-  let zt := HEAP + 2048
+  let zt := HEAP + 5120
   SolanaM.require ((← loadU8 wire 0) == 0x09) Err.invalidInstructionData
   decodeKeyLoop (wire + 1) r 0 512
   writeZetas zt

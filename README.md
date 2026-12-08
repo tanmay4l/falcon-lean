@@ -24,7 +24,7 @@ There are two programs, both Lean:
 | Program | Address | ELF SHA-256 |
 | --- | --- | --- |
 | Guard | `4mFX3xLwiEb8jCj7ZSfm3KoVukB9L2wxrSwrdDa5WxJs` | `0035cec6138ae78a38d354eba4f728c816a4d94a8e52f1f2cf5431dca03898e6` |
-| Verifier | `6Sq8H75LVtFwJRx7Ahf8JX8rAf9kwpp6Uo3ZNGvK5Gbq` | `841237ba1ed2cbb3584ea09962dd13d0af0762214c1823ab1b72e4c41f56e3c8` |
+| Verifier | `6Sq8H75LVtFwJRx7Ahf8JX8rAf9kwpp6Uo3ZNGvK5Gbq` | `e3d7704402b06cfadc756f4657ac08917397028fdf63540fef235851fd5a6325` |
 
 Both builds are certified by lean-svm (`--certify`: the shipped ELF is the translation-validated one). Both programs'
 upgrade authority is a 2-of-3 Falcon account of the guard itself (`6L9sf6KEe4nzFFfm38EGf1tqpaw26gDRvX16NdFhoWxN`), so
@@ -93,6 +93,16 @@ PAYER=<devnet keypair> RPC=<devnet endpoint> npm run verify
 PAYER=<devnet keypair> RPC=<devnet endpoint> npm run stage
 ```
 
+[test/bench](test/bench) runs a verifier build locally on LiteSVM, without a network: it stages fixture keys and runs
+valid, altered and crafted signatures (decompression edge cases included), printing each outcome and its compute
+units. Two builds behave the same when their outputs match with the units removed; every optimization of the verifier
+was kept only if it matched the previous build on every case (3,916 cases, 300 of them valid signatures).
+
+```sh
+cd test/bench && node fixtures.mjs 12 25 fixtures.json
+cargo run --release -- ../../out/falcon_verifier_lean.so fixtures.json
+```
+
 The reference build deployed at `8oBzbcGeYWPmX1VFiA9WFUJ9eaaeHCyTJPTVmtfpL4Z1` was built from this source with
 `cargo build-sbf --tools-version v1.54 --arch v3`; Rust embeds source paths, so a rebuild elsewhere has another hash.
 
@@ -104,12 +114,14 @@ Quantperp's client and is not in this repository.
 
 | | Lean | Rust (solana-falcon512) |
 | --- | --- | --- |
-| Verify one signature | ~281,000 CU | ~176,000 CU |
-| Stage a public key | ~75,000 CU | ~58,000 CU |
-| Register an account (guard and verifier) | ~82,000 CU | |
+| Verify one signature | ~199,000 CU | ~175,000 CU |
+| Stage a public key | ~62,000 CU | ~55,000–61,000 CU |
+| Register an account (guard and verifier) | ~70,000 CU | |
 
-Most of the verifier's cost is SHAKE256 (~109k), the two NTTs (~92k) and decompression (~49k). It does not yet use
-solana-falcon512's lazy reductions.
+Of the verifier's ~199k, hash-to-point (SHAKE256) takes ~97k, the NTTs with the product by the key ~65k, decompression
+~25k and the rest (account checks, the norm) ~12k. It keeps NTT values unreduced as solana-falcon512 does (64-bit, with
+offsets that are multiples of q), fuses the passes around the product and the norm, uses solana-shake's lane
+complementing for Keccak, and decodes the unary part of each coefficient with a table instead of bit by bit.
 
 ## Interface
 
@@ -133,7 +145,7 @@ runtime checks the seeds whenever the guard signs) and the verifier takes the st
 guard/       the guard (FalconGuardLean/Guard.lean) and its proofs (FalconGuardLean/Proofs)
 verifier/    the verifier (FalconVerifierLean); gen/ holds the Keccak round generator and the Python reference
 reference/   the Rust verifier the tests compare against
-test/        Devnet comparisons with the Rust verifier
+test/        Devnet comparisons with the Rust verifier; bench/ measures a build locally
 scripts/     setup, build and deployed-code checks
 ```
 

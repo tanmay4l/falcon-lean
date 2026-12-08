@@ -3,3 +3,4 @@
 out/
 target/
 node_modules/
+test/bench/*.json

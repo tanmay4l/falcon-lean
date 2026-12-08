@@ -1,7 +1,7 @@
 /-
   SHAKE256 (FIPS 202) for lean-svm: Keccak-f[1600] on a 200-byte state in memory, lane `x + 5y` at byte `8 (x + 5y)`,
   little-endian, as the standard lays it out. Ported from `solana-shake` 0.1.1 (the library the Rust Falcon verifier
-  uses), without its lane-complementing trick.
+  uses), with its lane complementing.
 -/
 import LeanSVM
 
@@ -12,93 +12,96 @@ namespace FalconVerifierLean.Shake
 @[inline] def rotl (x n : UInt64) : UInt64 := (x <<< n) ||| (x >>> (64 - n))
 
 /-- One Keccak-f[1600] round on the 25 lanes at `st` (lane x + 5y at st + 8(x + 5y)), round constant `rc`, using the
-    200 bytes at `b` for the lanes after ρ and π. -/
+    280 bytes at `b`: the lanes after ρ and π at b, the column parities C at b + 200 and θ's D at b + 240. Going
+    through memory keeps few values live, which lean-svm's register allocator needs. -/
 @[noinline] def keccakRound (st b : Ptr) (rc : UInt64) : SolanaM Unit := do
-  let c0 := (← loadU64 st 0) ^^^ (← loadU64 st 40) ^^^ (← loadU64 st 80) ^^^ (← loadU64 st 120) ^^^ (← loadU64 st 160)
-  let c1 := (← loadU64 st 8) ^^^ (← loadU64 st 48) ^^^ (← loadU64 st 88) ^^^ (← loadU64 st 128) ^^^ (← loadU64 st 168)
-  let c2 := (← loadU64 st 16) ^^^ (← loadU64 st 56) ^^^ (← loadU64 st 96) ^^^ (← loadU64 st 136) ^^^ (← loadU64 st 176)
-  let c3 := (← loadU64 st 24) ^^^ (← loadU64 st 64) ^^^ (← loadU64 st 104) ^^^ (← loadU64 st 144) ^^^ (← loadU64 st 184)
-  let c4 := (← loadU64 st 32) ^^^ (← loadU64 st 72) ^^^ (← loadU64 st 112) ^^^ (← loadU64 st 152) ^^^ (← loadU64 st 192)
-  let d0 := c4 ^^^ rotl c1 1
-  let d1 := c0 ^^^ rotl c2 1
-  let d2 := c1 ^^^ rotl c3 1
-  let d3 := c2 ^^^ rotl c4 1
-  let d4 := c3 ^^^ rotl c0 1
-  storeU64 b 0 ((← loadU64 st 0) ^^^ d0)
-  storeU64 b 8 (rotl ((← loadU64 st 48) ^^^ d1) 44)
-  storeU64 b 16 (rotl ((← loadU64 st 96) ^^^ d2) 43)
-  storeU64 b 24 (rotl ((← loadU64 st 144) ^^^ d3) 21)
-  storeU64 b 32 (rotl ((← loadU64 st 192) ^^^ d4) 14)
-  storeU64 b 40 (rotl ((← loadU64 st 24) ^^^ d3) 28)
-  storeU64 b 48 (rotl ((← loadU64 st 72) ^^^ d4) 20)
-  storeU64 b 56 (rotl ((← loadU64 st 80) ^^^ d0) 3)
-  storeU64 b 64 (rotl ((← loadU64 st 128) ^^^ d1) 45)
-  storeU64 b 72 (rotl ((← loadU64 st 176) ^^^ d2) 61)
-  storeU64 b 80 (rotl ((← loadU64 st 8) ^^^ d1) 1)
-  storeU64 b 88 (rotl ((← loadU64 st 56) ^^^ d2) 6)
-  storeU64 b 96 (rotl ((← loadU64 st 104) ^^^ d3) 25)
-  storeU64 b 104 (rotl ((← loadU64 st 152) ^^^ d4) 8)
-  storeU64 b 112 (rotl ((← loadU64 st 160) ^^^ d0) 18)
-  storeU64 b 120 (rotl ((← loadU64 st 32) ^^^ d4) 27)
-  storeU64 b 128 (rotl ((← loadU64 st 40) ^^^ d0) 36)
-  storeU64 b 136 (rotl ((← loadU64 st 88) ^^^ d1) 10)
-  storeU64 b 144 (rotl ((← loadU64 st 136) ^^^ d2) 15)
-  storeU64 b 152 (rotl ((← loadU64 st 184) ^^^ d3) 56)
-  storeU64 b 160 (rotl ((← loadU64 st 16) ^^^ d2) 62)
-  storeU64 b 168 (rotl ((← loadU64 st 64) ^^^ d3) 55)
-  storeU64 b 176 (rotl ((← loadU64 st 112) ^^^ d4) 39)
-  storeU64 b 184 (rotl ((← loadU64 st 120) ^^^ d0) 41)
-  storeU64 b 192 (rotl ((← loadU64 st 168) ^^^ d1) 2)
+  storeU64 b 200 ((← loadU64 st 0) ^^^ (← loadU64 st 40) ^^^ (← loadU64 st 80) ^^^ (← loadU64 st 120) ^^^ (← loadU64 st 160))
+  storeU64 b 208 ((← loadU64 st 8) ^^^ (← loadU64 st 48) ^^^ (← loadU64 st 88) ^^^ (← loadU64 st 128) ^^^ (← loadU64 st 168))
+  storeU64 b 216 ((← loadU64 st 16) ^^^ (← loadU64 st 56) ^^^ (← loadU64 st 96) ^^^ (← loadU64 st 136) ^^^ (← loadU64 st 176))
+  storeU64 b 224 ((← loadU64 st 24) ^^^ (← loadU64 st 64) ^^^ (← loadU64 st 104) ^^^ (← loadU64 st 144) ^^^ (← loadU64 st 184))
+  storeU64 b 232 ((← loadU64 st 32) ^^^ (← loadU64 st 72) ^^^ (← loadU64 st 112) ^^^ (← loadU64 st 152) ^^^ (← loadU64 st 192))
+  storeU64 b 240 ((← loadU64 b 232) ^^^ rotl (← loadU64 b 208) 1)
+  storeU64 b 248 ((← loadU64 b 200) ^^^ rotl (← loadU64 b 216) 1)
+  storeU64 b 256 ((← loadU64 b 208) ^^^ rotl (← loadU64 b 224) 1)
+  storeU64 b 264 ((← loadU64 b 216) ^^^ rotl (← loadU64 b 232) 1)
+  storeU64 b 272 ((← loadU64 b 224) ^^^ rotl (← loadU64 b 200) 1)
+  storeU64 b 0 ((← loadU64 st 0) ^^^ (← loadU64 b 240))
+  storeU64 b 8 (rotl ((← loadU64 st 48) ^^^ (← loadU64 b 248)) 44)
+  storeU64 b 16 (rotl ((← loadU64 st 96) ^^^ (← loadU64 b 256)) 43)
+  storeU64 b 24 (rotl ((← loadU64 st 144) ^^^ (← loadU64 b 264)) 21)
+  storeU64 b 32 (rotl ((← loadU64 st 192) ^^^ (← loadU64 b 272)) 14)
+  storeU64 b 40 (rotl ((← loadU64 st 24) ^^^ (← loadU64 b 264)) 28)
+  storeU64 b 48 (rotl ((← loadU64 st 72) ^^^ (← loadU64 b 272)) 20)
+  storeU64 b 56 (rotl ((← loadU64 st 80) ^^^ (← loadU64 b 240)) 3)
+  storeU64 b 64 (rotl ((← loadU64 st 128) ^^^ (← loadU64 b 248)) 45)
+  storeU64 b 72 (rotl ((← loadU64 st 176) ^^^ (← loadU64 b 256)) 61)
+  storeU64 b 80 (rotl ((← loadU64 st 8) ^^^ (← loadU64 b 248)) 1)
+  storeU64 b 88 (rotl ((← loadU64 st 56) ^^^ (← loadU64 b 256)) 6)
+  storeU64 b 96 (rotl ((← loadU64 st 104) ^^^ (← loadU64 b 264)) 25)
+  storeU64 b 104 (rotl ((← loadU64 st 152) ^^^ (← loadU64 b 272)) 8)
+  storeU64 b 112 (rotl ((← loadU64 st 160) ^^^ (← loadU64 b 240)) 18)
+  storeU64 b 120 (rotl ((← loadU64 st 32) ^^^ (← loadU64 b 272)) 27)
+  storeU64 b 128 (rotl ((← loadU64 st 40) ^^^ (← loadU64 b 240)) 36)
+  storeU64 b 136 (rotl ((← loadU64 st 88) ^^^ (← loadU64 b 248)) 10)
+  storeU64 b 144 (rotl ((← loadU64 st 136) ^^^ (← loadU64 b 256)) 15)
+  storeU64 b 152 (rotl ((← loadU64 st 184) ^^^ (← loadU64 b 264)) 56)
+  storeU64 b 160 (rotl ((← loadU64 st 16) ^^^ (← loadU64 b 256)) 62)
+  storeU64 b 168 (rotl ((← loadU64 st 64) ^^^ (← loadU64 b 264)) 55)
+  storeU64 b 176 (rotl ((← loadU64 st 112) ^^^ (← loadU64 b 272)) 39)
+  storeU64 b 184 (rotl ((← loadU64 st 120) ^^^ (← loadU64 b 240)) 41)
+  storeU64 b 192 (rotl ((← loadU64 st 168) ^^^ (← loadU64 b 248)) 2)
+  -- χ with lane complementing (solana-shake 0.1.1, after Bertoni et al.): the lanes {1, 2, 8, 12, 17, 20} are held
+  -- complemented through the rounds, which leaves 6 NOTs per round instead of 25; ι is folded into lane 0.
   let e0 ← loadU64 b 0
   let e1 ← loadU64 b 8
   let e2 ← loadU64 b 16
   let e3 ← loadU64 b 24
   let e4 ← loadU64 b 32
-  storeU64 st 0 ((e0 ^^^ ((e1 ^^^ 0xFFFFFFFFFFFFFFFF) &&& e2)) ^^^ rc)
-  storeU64 st 8 (e1 ^^^ ((e2 ^^^ 0xFFFFFFFFFFFFFFFF) &&& e3))
-  storeU64 st 16 (e2 ^^^ ((e3 ^^^ 0xFFFFFFFFFFFFFFFF) &&& e4))
-  storeU64 st 24 (e3 ^^^ ((e4 ^^^ 0xFFFFFFFFFFFFFFFF) &&& e0))
-  storeU64 st 32 (e4 ^^^ ((e0 ^^^ 0xFFFFFFFFFFFFFFFF) &&& e1))
+  storeU64 st 0 ((e0 ^^^ (e1 ||| e2)) ^^^ rc)
+  storeU64 st 8 (e1 ^^^ ((e2 ^^^ 0xFFFFFFFFFFFFFFFF) ||| e3))
+  storeU64 st 16 (e2 ^^^ (e3 &&& e4))
+  storeU64 st 24 (e3 ^^^ (e4 ||| e0))
+  storeU64 st 32 (e4 ^^^ (e0 &&& e1))
   let e0 ← loadU64 b 40
   let e1 ← loadU64 b 48
   let e2 ← loadU64 b 56
   let e3 ← loadU64 b 64
   let e4 ← loadU64 b 72
-  storeU64 st 40 (e0 ^^^ ((e1 ^^^ 0xFFFFFFFFFFFFFFFF) &&& e2))
-  storeU64 st 48 (e1 ^^^ ((e2 ^^^ 0xFFFFFFFFFFFFFFFF) &&& e3))
-  storeU64 st 56 (e2 ^^^ ((e3 ^^^ 0xFFFFFFFFFFFFFFFF) &&& e4))
-  storeU64 st 64 (e3 ^^^ ((e4 ^^^ 0xFFFFFFFFFFFFFFFF) &&& e0))
-  storeU64 st 72 (e4 ^^^ ((e0 ^^^ 0xFFFFFFFFFFFFFFFF) &&& e1))
+  storeU64 st 40 (e0 ^^^ (e1 ||| e2))
+  storeU64 st 48 (e1 ^^^ (e2 &&& e3))
+  storeU64 st 56 ((e2 ^^^ 0xFFFFFFFFFFFFFFFF) ^^^ e4 ^^^ (e3 &&& e4))
+  storeU64 st 64 (e3 ^^^ (e4 ||| e0))
+  storeU64 st 72 (e4 ^^^ (e0 &&& e1))
   let e0 ← loadU64 b 80
   let e1 ← loadU64 b 88
   let e2 ← loadU64 b 96
   let e3 ← loadU64 b 104
   let e4 ← loadU64 b 112
-  storeU64 st 80 (e0 ^^^ ((e1 ^^^ 0xFFFFFFFFFFFFFFFF) &&& e2))
-  storeU64 st 88 (e1 ^^^ ((e2 ^^^ 0xFFFFFFFFFFFFFFFF) &&& e3))
-  storeU64 st 96 (e2 ^^^ ((e3 ^^^ 0xFFFFFFFFFFFFFFFF) &&& e4))
-  storeU64 st 104 (e3 ^^^ ((e4 ^^^ 0xFFFFFFFFFFFFFFFF) &&& e0))
-  storeU64 st 112 (e4 ^^^ ((e0 ^^^ 0xFFFFFFFFFFFFFFFF) &&& e1))
+  storeU64 st 80 (e0 ^^^ (e1 ||| e2))
+  storeU64 st 88 (e1 ^^^ (e2 &&& e3))
+  storeU64 st 96 (e2 ^^^ e4 ^^^ (e3 &&& e4))
+  storeU64 st 104 (e3 ^^^ ((e4 ||| e0) ^^^ 0xFFFFFFFFFFFFFFFF))
+  storeU64 st 112 (e4 ^^^ (e0 &&& e1))
   let e0 ← loadU64 b 120
   let e1 ← loadU64 b 128
   let e2 ← loadU64 b 136
   let e3 ← loadU64 b 144
   let e4 ← loadU64 b 152
-  storeU64 st 120 (e0 ^^^ ((e1 ^^^ 0xFFFFFFFFFFFFFFFF) &&& e2))
-  storeU64 st 128 (e1 ^^^ ((e2 ^^^ 0xFFFFFFFFFFFFFFFF) &&& e3))
-  storeU64 st 136 (e2 ^^^ ((e3 ^^^ 0xFFFFFFFFFFFFFFFF) &&& e4))
-  storeU64 st 144 (e3 ^^^ ((e4 ^^^ 0xFFFFFFFFFFFFFFFF) &&& e0))
-  storeU64 st 152 (e4 ^^^ ((e0 ^^^ 0xFFFFFFFFFFFFFFFF) &&& e1))
+  storeU64 st 120 (e0 ^^^ (e1 &&& e2))
+  storeU64 st 128 (e1 ^^^ (e2 ||| e3))
+  storeU64 st 136 (e2 ^^^ ((e3 ^^^ 0xFFFFFFFFFFFFFFFF) ||| e4))
+  storeU64 st 144 ((e3 ^^^ 0xFFFFFFFFFFFFFFFF) ^^^ (e4 &&& e0))
+  storeU64 st 152 (e4 ^^^ (e0 ||| e1))
   let e0 ← loadU64 b 160
   let e1 ← loadU64 b 168
   let e2 ← loadU64 b 176
   let e3 ← loadU64 b 184
   let e4 ← loadU64 b 192
-  storeU64 st 160 (e0 ^^^ ((e1 ^^^ 0xFFFFFFFFFFFFFFFF) &&& e2))
-  storeU64 st 168 (e1 ^^^ ((e2 ^^^ 0xFFFFFFFFFFFFFFFF) &&& e3))
-  storeU64 st 176 (e2 ^^^ ((e3 ^^^ 0xFFFFFFFFFFFFFFFF) &&& e4))
-  storeU64 st 184 (e3 ^^^ ((e4 ^^^ 0xFFFFFFFFFFFFFFFF) &&& e0))
-  storeU64 st 192 (e4 ^^^ ((e0 ^^^ 0xFFFFFFFFFFFFFFFF) &&& e1))
+  storeU64 st 160 (e0 ^^^ e2 ^^^ (e1 &&& e2))
+  storeU64 st 168 (e1 ^^^ ((e2 ||| e3) ^^^ 0xFFFFFFFFFFFFFFFF))
+  storeU64 st 176 (e2 ^^^ (e3 &&& e4))
+  storeU64 st 184 (e3 ^^^ (e4 ||| e0))
+  storeU64 st 192 (e4 ^^^ (e0 &&& e1))
 
 /-- The 24 round constants, at `t`. -/
 def writeRoundConstants (t : Ptr) : SolanaM Unit := do
@@ -127,7 +130,7 @@ def writeRoundConstants (t : Ptr) : SolanaM Unit := do
   storeU64 t 176 0x0000000080000001
   storeU64 t 184 0x8000000080008008
 
-/-- Rounds `i..n-1` of Keccak-f[1600], with the round constants at `t` and a 200-byte work buffer at `t + 512`. -/
+/-- Rounds `i..n-1` of Keccak-f[1600], with the round constants at `t` and a 280-byte work buffer at `t + 512`. -/
 def roundsLoop (st t i n : UInt64) : SolanaM Unit := do
   if h : i < n then
     keccakRound st (t + 512) (← loadU64 t (i * 8))
@@ -142,8 +145,20 @@ decreasing_by
     rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by have := n.toNat_lt; omega)]
   omega
 
+/-- Complement the lanes {1, 2, 8, 12, 17, 20}: on entry to the rounds and again on exit, so callers see the plain state. -/
+def complementLanes (st : Ptr) : SolanaM Unit := do
+  storeU64 st 8 ((← loadU64 st 8) ^^^ 0xFFFFFFFFFFFFFFFF)
+  storeU64 st 16 ((← loadU64 st 16) ^^^ 0xFFFFFFFFFFFFFFFF)
+  storeU64 st 64 ((← loadU64 st 64) ^^^ 0xFFFFFFFFFFFFFFFF)
+  storeU64 st 96 ((← loadU64 st 96) ^^^ 0xFFFFFFFFFFFFFFFF)
+  storeU64 st 136 ((← loadU64 st 136) ^^^ 0xFFFFFFFFFFFFFFFF)
+  storeU64 st 160 ((← loadU64 st 160) ^^^ 0xFFFFFFFFFFFFFFFF)
+
 /-- Keccak-f[1600]. -/
-@[inline] def permute (st t : Ptr) : SolanaM Unit := roundsLoop st t 0 24
+@[inline] def permute (st t : Ptr) : SolanaM Unit := do
+  complementLanes st
+  roundsLoop st t 0 24
+  complementLanes st
 
 /-- XOR bytes `i..len-1` of `src` into the state. -/
 def absorbLoop (st src i len : UInt64) : SolanaM Unit := do

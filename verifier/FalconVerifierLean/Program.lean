@@ -99,7 +99,7 @@ def stageIx (n : UInt64) (payer : AccountView) (ix : LeanSVM.ByteSlice) (progId 
     SolanaM.require ((← AccountView.dataLen staging) == STAGING_LEN
       && (← pubkeyEq (AccountView.dataPtr staging) keyHash)) Err.invalidSeeds
   else
-    prepareKey wire (HEAP + 5120)
+    prepareKey wire (PREP_OUT)
     let need ← minimumBalance STAGING_LEN
     let have_ ← AccountView.lamports staging
     if need > have_ then
@@ -109,7 +109,7 @@ def stageIx (n : UInt64) (payer : AccountView) (ix : LeanSVM.ByteSlice) (progId 
     let out := AccountView.dataPtr staging
     memcpy out keyHash 32
     pubkeyCopy (out + 32) (AccountView.keyPtr payer)
-    memcpy (out + 64) (HEAP + 5120) 1024
+    memcpy (out + 64) (PREP_OUT) 1024
 
 def closeIx (n : UInt64) (staging : AccountView) (ix : LeanSVM.ByteSlice) (progId : Ptr) : SolanaM Unit := do
   SolanaM.require (ix.len == 1) Err.invalidInstructionData
